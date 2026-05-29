@@ -1,0 +1,10 @@
+[Unit]
+Description=Monitor Rocher - GP Monaco 2026 (alerta liberacion de entradas)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=santi
+EnvironmentFile=/opt/monaco-rocher/monaco.env
+ExecStart=/usr/bin/python3 /opt/monaco-rocher/scripts/monaco_rocher.py

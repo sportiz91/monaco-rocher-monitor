@@ -1,0 +1,15 @@
+[Unit]
+Description=Listener de comandos del bot Rocher (/check, /logs) - GP Monaco 2026
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=santi
+EnvironmentFile=/opt/monaco-rocher/monaco.env
+ExecStart=/usr/bin/python3 -u /opt/monaco-rocher/scripts/monaco_bot.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

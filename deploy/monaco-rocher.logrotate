@@ -1,0 +1,10 @@
+# Copiar a /etc/logrotate.d/monaco-rocher
+/opt/monaco-rocher/state/history.jsonl {
+    weekly
+    rotate 8
+    compress
+    delaycompress
+    missingok
+    notifempty
+    create 0644 santi santi
+}

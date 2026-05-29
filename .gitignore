@@ -1,0 +1,13 @@
+# --- secrets / runtime config (NUNCA commitear) ---
+*.env
+!*.env.example
+monaco.env
+.env
+
+# --- runtime state (datos generados en ejecución) ---
+state/
+
+# --- python ---
+__pycache__/
+*.pyc
+*.pyo
