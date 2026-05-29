@@ -42,13 +42,19 @@ def main() -> int:
     results = R.fetch_all()
     R.append_history(results, src="poll")  # append-only JSONL: Cloudflare/fetch health
 
-    new_events, alerts, parse_errors = {}, [], []
+    new_events, alerts, fetch_errors = {}, [], []
     for r in results:
-        ev_id, label, info, err = r["event_id"], r["label"], r["info"], r["error"]
-        if info is None:
-            parse_errors.append(f"{label}: {err}")
+        ev_id, label, info, err, st = r["event_id"], r["label"], r["info"], r["error"], r["state"]
+        if st == "fetch_error":
+            # real problem: web didn't answer / table didn't render. Worth alerting on.
+            fetch_errors.append(f"{label}: {err}")
             new_events[ev_id] = prev.get(ev_id, {})
             continue
+        if st == "closed":
+            # web is fine, Rocher just isn't on sale that day yet -> normal, stay silent.
+            new_events[ev_id] = prev.get(ev_id, {})
+            continue
+        # st == "open": Rocher row present
         occ = info["occupancy"]
         last_occ = prev.get(ev_id, {}).get("occupancy")
         new_events[ev_id] = {**info, "checked": R.now_utc()}
@@ -81,21 +87,23 @@ def main() -> int:
             R.send_telegram(R.format_status(results, header="💓 <b>Heartbeat</b> — monitor Rocher sigue vivo"))
             state["last_heartbeat"] = R.now_utc()
 
-    # --- parse errors: only alert if they persist >=2 consecutive runs ---
-    # A single transient blip (e.g. a one-off HTTP 500) self-heals next minute
-    # and stays silent — it's still recorded in history.jsonl (visible via /logs).
-    # Alerting on every blip would train us to ignore the bot when it matters.
-    streak = (state.get("error_streak", 0) + 1) if parse_errors else 0
+    # --- web fetch errors: only alert if they persist >=2 consecutive runs ---
+    # Only real fetch errors count here (HTTP 4xx/5xx, timeout, table didn't render).
+    # A "closed" day (Rocher not on sale yet) is NOT an error and never triggers this —
+    # that was the false-alarm bug: most days legitimately have no Rocher row.
+    # A single transient blip self-heals next minute and stays silent — still recorded
+    # in history.jsonl (visible via /logs). Alerting on every blip trains us to ignore it.
+    streak = (state.get("error_streak", 0) + 1) if fetch_errors else 0
     state["error_streak"] = streak
-    if parse_errors and not bootstrap and streak >= 2:
+    if fetch_errors and not bootstrap and streak >= 2:
         last_err = R.parse_ts(state.get("last_error_sent", ""))
         if last_err is None or (datetime.now(timezone.utc) - last_err).total_seconds() > 3600:
-            R.send_telegram(f"⚠️ <b>Monitor Rocher</b>: la web viene fallando hace {streak} corridas seguidas\n" + "\n".join(parse_errors))
+            R.send_telegram(f"⚠️ <b>Monitor Rocher</b>: la web viene fallando hace {streak} corridas seguidas\n" + "\n".join(fetch_errors))
             state["last_error_sent"] = R.now_utc()
 
     save_state(state)
     summary = " | ".join(f"{eid}={new_events.get(eid,{}).get('occupancy','?')}%" for eid in R.ROCHER_EVENTS)
-    print(f"[{R.now_utc()}] {summary} | alerts={len(alerts)} errors={len(parse_errors)} bootstrap={bootstrap}")
+    print(f"[{R.now_utc()}] {summary} | alerts={len(alerts)} fetch_errors={len(fetch_errors)} bootstrap={bootstrap}")
     return 0
 
 

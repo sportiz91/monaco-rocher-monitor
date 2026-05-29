@@ -25,10 +25,16 @@ BUY_URL = (
     "https://monaco-grandprix.com/edition/"
     "formula-1-grand-prix-de-monaco-2026/billets/acheter-des-billets/"
 )
+# event_id -> day label. These IDs are the `data-eventid` the official ticket page
+# assigns to each day tab (discovered live from monaco-grandprix.com — see THEORY.md):
+#   3=Jueves 04, 7=Viernes 05, 4=Sábado 06, 5=Domingo 07.
+# We watch ALL four race-weekend days: the Rocher row can be put on sale on any of
+# them, and is currently absent from most. Order = chronological (drives display order).
 ROCHER_EVENTS = {
-    "4": "Rocher (pack 75€)",
-    "5": "Rocher (pack 130€)",
-    "7": "Rocher (pack 45€)",
+    "3": "Rocher · Jueves 04",
+    "7": "Rocher · Viernes 05",
+    "4": "Rocher · Sábado 06",
+    "5": "Rocher · Domingo 07",
 }
 UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -88,10 +94,23 @@ def parse_rocher(html: str):
     return None
 
 
+def count_tribunes(html: str) -> int:
+    """How many tribune rows the table has. >0 means the web answered fine, even
+    if Rocher isn't among them; 0 means the table didn't render (block / HTML change)."""
+    return len(re.findall(r'class="tribune">', html))
+
+
 def fetch_one(event_id: str, label: str) -> dict:
-    """Fetch with telemetry: HTTP status, latency (ms), bytes, info|error."""
-    rec = {"event_id": event_id, "label": label, "status": None,
-           "ms": None, "bytes": None, "info": None, "error": None}
+    """Fetch with telemetry: HTTP status, latency (ms), bytes, state, info|error.
+
+    state is one of:
+      "open"        Rocher row present  -> info populated (price/occupancy/color)
+      "closed"      table loaded fine but Rocher isn't on sale that day -> NORMAL, no error
+      "fetch_error" web didn't answer (HTTP 4xx/5xx, timeout) or table didn't render
+    Only "fetch_error" is a real problem worth alerting on. See monaco_rocher.py.
+    """
+    rec = {"event_id": event_id, "label": label, "status": None, "ms": None,
+           "bytes": None, "state": "fetch_error", "info": None, "error": None}
     data = f"event_id={event_id}&lang=fr".encode()
     req = urllib.request.Request(
         AJAX_URL, data=data,
@@ -109,10 +128,15 @@ def fetch_one(event_id: str, label: str) -> dict:
             rec["ms"] = round((time.perf_counter() - t0) * 1000)
             info = parse_rocher(body)
             # error strings stay in Spanish: they surface to the user via format_status
-            if info is None:
-                rec["error"] = "sin fila Rocher (¿HTML cambió / challenge Cloudflare?)"
-            else:
+            if info is not None:
+                rec["state"] = "open"
                 rec["info"] = info
+            elif count_tribunes(body) > 0:
+                # table rendered fine, Rocher just isn't on sale this day -> normal
+                rec["state"] = "closed"
+            else:
+                # no tribune rows at all -> table didn't render (HTML change / CF challenge)
+                rec["error"] = "sin tribunas (¿HTML cambió / challenge Cloudflare?)"
     except urllib.error.HTTPError as e:
         rec["status"] = e.code
         rec["ms"] = round((time.perf_counter() - t0) * 1000)
@@ -138,13 +162,16 @@ def fetch_all():
 # History (append-only JSONL) — Cloudflare / fetch observability
 # --------------------------------------------------------------------------- #
 def append_history(results, src: str = "poll") -> None:
+    # ok/cf track WEB HEALTH (did the web answer?), not Rocher presence. A "closed"
+    # day (Rocher not on sale) is healthy; only "fetch_error" flips ok to False.
     ev, errs, ok = {}, [], True
     for r in results:
         ev[r["event_id"]] = {
             "occ": r["info"]["occupancy"] if r["info"] else None,
+            "state": r["state"],
             "status": r["status"], "ms": r["ms"], "bytes": r["bytes"],
         }
-        if r["info"] is None:
+        if r["state"] == "fetch_error":
             ok = False
             errs.append(f"{r['event_id']}:{r['error']}")
     line = {"ts": now_utc(), "src": src, "ok": ok,
@@ -163,12 +190,14 @@ def append_history(results, src: str = "poll") -> None:
 def format_status(results, header="📊 <b>Estado Rocher — Mónaco GP 2026</b>") -> str:
     lines, any_err = [header, ""], False
     for r in results:
-        if r["info"] is None:
-            any_err = True
-            lines.append(f"⚠️ {r['label']}: <i>{r['error']}</i>")
-        else:
+        if r["state"] == "open":
             emoji = "🟢" if r["info"]["occupancy"] < 100 else "🔴"
             lines.append(f"{emoji} {r['label']}: {r['info']['price']} · {r['info']['occupancy']}% ocupado")
+        elif r["state"] == "closed":
+            lines.append(f"⚪ {r['label']}: todavía no salió a la venta")
+        else:  # fetch_error
+            any_err = True
+            lines.append(f"⚠️ {r['label']}: <i>{r['error']}</i>")
     lines.append("")
     if any_err:
         lines.append("❌ <b>Hubo errores leyendo la web</b> — posible bloqueo de Cloudflare o cambio de endpoint.")
@@ -198,7 +227,7 @@ def format_logs(n: int = 10) -> str:
     for r in show:
         t = r["ts"][11:16]  # HH:MM
         emoji = "✅" if r.get("ok") else "⚠️"
-        occ = "/".join(str(r.get("events", {}).get(k, {}).get("occ", "?")) for k in ("4", "5", "7"))
+        occ = "/".join(str(r.get("events", {}).get(k, {}).get("occ", "?")) for k in ROCHER_EVENTS)
         ms = max((v.get("ms") or 0 for v in r.get("events", {}).values()), default=0)
         src = "" if r.get("src") == "poll" else f" ({r.get('src')})"
         out.append(f"{emoji} {t}  {occ}  {ms}ms{src}")
@@ -211,7 +240,7 @@ def format_logs(n: int = 10) -> str:
     lat = [v["ms"] for r in win for v in r.get("events", {}).values() if v.get("ms")]
     cf = "siempre OK" if ok == tot else f"{tot - ok} con problemas ⚠️"
     out.append("")
-    out.append("<i>occ = 75€ / 130€ / 45€</i>")
+    out.append("<i>occ = Jue / Vie / Sáb / Dom</i>")
     base = f"📊 24h: {tot} corridas · {100 * ok // max(tot, 1)}% ok · Cloudflare {cf}"
     if lat:
         base += f" · lat avg {sum(lat) // len(lat)}/max {max(lat)} ms"
