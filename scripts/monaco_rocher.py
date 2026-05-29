@@ -81,11 +81,16 @@ def main() -> int:
             R.send_telegram(R.format_status(results, header="💓 <b>Heartbeat</b> — monitor Rocher sigue vivo"))
             state["last_heartbeat"] = R.now_utc()
 
-    # --- parse errors (throttled 1/h) ---
-    if parse_errors and not bootstrap:
+    # --- parse errors: only alert if they persist >=2 consecutive runs ---
+    # A single transient blip (e.g. a one-off HTTP 500) self-heals next minute
+    # and stays silent — it's still recorded in history.jsonl (visible via /logs).
+    # Alerting on every blip would train us to ignore the bot when it matters.
+    streak = (state.get("error_streak", 0) + 1) if parse_errors else 0
+    state["error_streak"] = streak
+    if parse_errors and not bootstrap and streak >= 2:
         last_err = R.parse_ts(state.get("last_error_sent", ""))
         if last_err is None or (datetime.now(timezone.utc) - last_err).total_seconds() > 3600:
-            R.send_telegram("⚠️ <b>Monitor Rocher</b>: problema leyendo la web (posible Cloudflare)\n" + "\n".join(parse_errors))
+            R.send_telegram(f"⚠️ <b>Monitor Rocher</b>: la web viene fallando hace {streak} corridas seguidas\n" + "\n".join(parse_errors))
             state["last_error_sent"] = R.now_utc()
 
     save_state(state)

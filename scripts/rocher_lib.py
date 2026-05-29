@@ -116,7 +116,13 @@ def fetch_one(event_id: str, label: str) -> dict:
     except urllib.error.HTTPError as e:
         rec["status"] = e.code
         rec["ms"] = round((time.perf_counter() - t0) * 1000)
-        rec["error"] = f"HTTP {e.code} (posible bloqueo Cloudflare)"
+        # distinguir error de servidor (5xx, casi siempre transitorio) de bloqueo/rate-limit
+        if e.code >= 500:
+            rec["error"] = f"HTTP {e.code} (error del servidor, normalmente transitorio)"
+        elif e.code in (403, 429, 503):
+            rec["error"] = f"HTTP {e.code} (posible bloqueo / rate-limit de Cloudflare)"
+        else:
+            rec["error"] = f"HTTP {e.code}"
     except Exception as e:
         rec["ms"] = round((time.perf_counter() - t0) * 1000)
         rec["error"] = f"fetch falló: {e}"
