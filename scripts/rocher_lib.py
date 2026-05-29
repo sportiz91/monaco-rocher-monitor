@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Lógica compartida del monitor Rocher (fetch/parse/telegram/format/history).
+"""Shared logic for the Rocher monitor (fetch / parse / telegram / format / history).
 
-La importan monaco_rocher.py (poller cada 60s) y monaco_bot.py (listener /check).
+Imported by monaco_rocher.py (poller, every 60s) and monaco_bot.py (command listener).
 stdlib-only.
+
+Note: user-facing strings sent to Telegram are intentionally kept in Spanish,
+since that is the product's UX language. Code, comments and dev logs are English.
 """
 import json
 import os
@@ -54,7 +57,7 @@ def parse_ts(s: str):
 # Fetch + parse
 # --------------------------------------------------------------------------- #
 def fetch_table(event_id: str) -> str:
-    """Fetch simple (texto). Para usos directos/tests."""
+    """Simple text fetch. For direct use / tests."""
     data = f"event_id={event_id}&lang=fr".encode()
     req = urllib.request.Request(
         AJAX_URL, data=data,
@@ -68,7 +71,7 @@ def fetch_table(event_id: str) -> str:
 
 
 def parse_rocher(html: str):
-    """{'price','occupancy','color'} de la fila Rocher, o None si no parsea."""
+    """Return {'price','occupancy','color'} for the Rocher row, or None if it can't parse."""
     for chunk in html.split("<tr>"):
         if not re.search(r'class="tribune">\s*Rocher\s*<', chunk):
             continue
@@ -86,7 +89,7 @@ def parse_rocher(html: str):
 
 
 def fetch_one(event_id: str, label: str) -> dict:
-    """Fetch con telemetría: status HTTP, latencia ms, bytes, info|error."""
+    """Fetch with telemetry: HTTP status, latency (ms), bytes, info|error."""
     rec = {"event_id": event_id, "label": label, "status": None,
            "ms": None, "bytes": None, "info": None, "error": None}
     data = f"event_id={event_id}&lang=fr".encode()
@@ -105,6 +108,7 @@ def fetch_one(event_id: str, label: str) -> dict:
             rec["bytes"] = len(body)
             rec["ms"] = round((time.perf_counter() - t0) * 1000)
             info = parse_rocher(body)
+            # error strings stay in Spanish: they surface to the user via format_status
             if info is None:
                 rec["error"] = "sin fila Rocher (¿HTML cambió / challenge Cloudflare?)"
             else:
@@ -120,12 +124,12 @@ def fetch_one(event_id: str, label: str) -> dict:
 
 
 def fetch_all():
-    """[rec, rec, rec] (uno por Rocher) con telemetría. Ver fetch_one."""
+    """Return [rec, rec, rec] (one per Rocher event) with telemetry. See fetch_one."""
     return [fetch_one(eid, lbl) for eid, lbl in ROCHER_EVENTS.items()]
 
 
 # --------------------------------------------------------------------------- #
-# History (JSONL append-only) — observabilidad de Cloudflare / fetch
+# History (append-only JSONL) — Cloudflare / fetch observability
 # --------------------------------------------------------------------------- #
 def append_history(results, src: str = "poll") -> None:
     ev, errs, ok = {}, [], True
@@ -148,7 +152,7 @@ def append_history(results, src: str = "poll") -> None:
 
 
 # --------------------------------------------------------------------------- #
-# Format
+# Format (Telegram-facing text — Spanish on purpose)
 # --------------------------------------------------------------------------- #
 def format_status(results, header="📊 <b>Estado Rocher — Mónaco GP 2026</b>") -> str:
     lines, any_err = [header, ""], False
@@ -163,7 +167,7 @@ def format_status(results, header="📊 <b>Estado Rocher — Mónaco GP 2026</b>
     if any_err:
         lines.append("❌ <b>Hubo errores leyendo la web</b> — posible bloqueo de Cloudflare o cambio de endpoint.")
     else:
-        # latencia máxima como señal de salud
+        # max latency as a quick health signal
         max_ms = max((r["ms"] or 0) for r in results) if results else 0
         lines.append(f"✅ Cloudflare OK · web respondiendo normal ({max_ms}ms).")
     lines.append(f"⏱ {now_utc()}")
@@ -171,7 +175,7 @@ def format_status(results, header="📊 <b>Estado Rocher — Mónaco GP 2026</b>
 
 
 def format_logs(n: int = 10) -> str:
-    """Digest legible de las últimas n corridas del JSONL + resumen 24h."""
+    """Readable digest of the last n JSONL runs + a 24h health summary."""
     if not HISTORY_PATH.exists():
         return "📄 Todavía no hay logs (el archivo aún no se creó)."
     recs = []
@@ -193,7 +197,7 @@ def format_logs(n: int = 10) -> str:
         src = "" if r.get("src") == "poll" else f" ({r.get('src')})"
         out.append(f"{emoji} {t}  {occ}  {ms}ms{src}")
 
-    # resumen últimas 24h
+    # 24h summary window
     cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
     win = [r for r in recs if (parse_ts(r.get("ts", "")) or cutoff) >= cutoff]
     tot = len(win)

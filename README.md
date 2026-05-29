@@ -1,23 +1,23 @@
 # monaco-rocher-monitor
 
-Monitor de disponibilidad de entradas para el **Gran Premio de Mónaco de F1 2026**
-(sector *Rocher*) que avisa por Telegram en cuanto se libera una entrada.
+A ticket-availability monitor for the **2026 Formula 1 Monaco Grand Prix**
+(*Rocher* sector) that sends a Telegram alert the moment a ticket is released.
 
-La web oficial muestra el sector como agotado (100% ocupado), pero se liberan
-plazas cuando un comprador no puede asistir y suelta su lugar. Este bot vigila
-esa disponibilidad cada 60 segundos y alerta al instante.
+The official site shows the sector as sold out (100% occupancy), but seats free up
+when a buyer can't attend and releases theirs. This bot watches that availability
+every 60 seconds and alerts instantly.
 
-> Proyecto personal. Python **stdlib-only** (cero dependencias), corre 24/7 en un
-> VPS con systemd.
+> Personal project. **stdlib-only** Python (zero dependencies), runs 24/7 on a VPS
+> with systemd.
 
 ---
 
-## Cómo funciona
+## How it works
 
-La parte interesante fue el reconocimiento. El front de la web es muy dinámico
-(JavaScript renderiza la tabla de tribunas), por eso herramientas de
-"page-watching" como distill.io no la agarran bien. Pero detrás hay un endpoint
-AJAX crudo que devuelve todo:
+The interesting part was the reconnaissance. The site's front end is highly dynamic
+(JavaScript renders the grandstand table), which is why generic "page-watching" tools
+like distill.io don't handle it well. But behind it there's a raw AJAX endpoint that
+returns everything:
 
 ```
 POST /wp-content/themes/monaco-grandprix/part/part-billets/ajax-v5/load_table_infos.php
@@ -27,80 +27,82 @@ X-Requested-With: XMLHttpRequest
 event_id=5&lang=fr
 ```
 
-Devuelve una tabla HTML con el **% de ocupación** (`Taux d'occupation`) de cada
-tribuna. **No requiere browser, ni cookies, ni autenticación**, y Cloudflare deja
-pasar el POST. El sector Rocher aparece en tres `event_id` (paquetes de días) a
-distinto precio. El monitor parsea la fila Rocher y alerta cuando la ocupación
-baja de 100% (o baja todavía más → se liberaron más).
+It returns an HTML table with the **occupancy percentage** (`Taux d'occupation`) of
+each grandstand. It needs **no browser, no cookies, no authentication**, and Cloudflare
+lets the POST through. The Rocher sector appears under three `event_id`s (day packages)
+at different prices. The monitor parses the Rocher row and alerts when occupancy drops
+below 100% (or drops further -> more seats freed).
 
-## Arquitectura
+## Architecture
 
 ```
 VPS (systemd)
 │
-├── monaco-rocher.timer ──► monaco-rocher.service   (oneshot, cada 60s)
-│      • consulta los 3 event_id de Rocher
-│      • alerta a Telegram si se libera una entrada
-│      • heartbeat cada 6h ("sigo vivo")
-│      • escribe state/history.jsonl (telemetría)
+├── monaco-rocher.timer ──► monaco-rocher.service   (oneshot, every 60s)
+│      • queries the 3 Rocher event_ids
+│      • alerts Telegram when a ticket is released
+│      • heartbeat every 6h ("still alive")
+│      • writes state/history.jsonl (telemetry)
 │
 └── monaco-rocher-bot.service   (long-running, Restart=always)
-       • escucha comandos vía getUpdates long-polling
+       • listens for commands via getUpdates long-polling
        • /check, /logs, /help
 ```
 
-Las dos unidades comparten la lógica en [`scripts/rocher_lib.py`](scripts/rocher_lib.py)
-(fetch con telemetría, parseo, formato, envío a Telegram, log JSONL).
+Both units share the logic in [`scripts/rocher_lib.py`](scripts/rocher_lib.py)
+(fetch with telemetry, parsing, formatting, Telegram send, JSONL logging).
 
-**Por qué dos servicios:** el poller es un *oneshot* a prueba de balas (corre,
-mira, muere — si crashea, el próximo tick arranca limpio). Pero un *oneshot* no
-puede escuchar comandos. El `/check` necesita un proceso vivo haciendo
-long-polling, así que vive en un servicio aparte con `Restart=always`. Si el
-listener se cae, **las alertas críticas siguen saliendo igual**.
+**Why two services:** the poller is a bulletproof *oneshot* (run, check, exit — if it
+crashes, the next tick starts clean). But a oneshot can't listen for commands. `/check`
+needs a live process doing long-polling, so it lives in a separate service with
+`Restart=always`. If the listener goes down, **the critical alerts keep flowing anyway**.
 
-## Comandos de Telegram
+## Telegram commands
 
-| Comando | Qué hace |
+| Command | What it does |
 |---|---|
-| `/check` | Consulta la web ahora y devuelve la tabla de los 3 Rocher + estado de Cloudflare |
-| `/logs [N]` | Digest de las últimas N corridas (default 10) + resumen de salud de 24h |
-| `/help` | Ayuda |
+| `/check` | Queries the site now and returns the 3 Rocher rows + Cloudflare status |
+| `/logs [N]` | Digest of the last N runs (default 10) + a 24h health summary |
+| `/help` | Help |
 
-Los comandos solo responden en los chats permitidos (el grupo configurado y, opcionalmente, el admin por privado).
+Commands only respond in allowed chats (the configured group and, optionally, the admin via DM).
 
-## Observabilidad
+## Observability
 
-Cada corrida agrega una línea a `state/history.jsonl` con telemetría completa:
+Every run appends a line to `state/history.jsonl` with full telemetry:
 
 ```json
 {"ts":"2026-05-29 09:30:48Z","src":"poll","ok":true,"cf":"ok",
  "events":{"5":{"occ":100,"status":200,"ms":4081,"bytes":14075}, ...},"errors":[]}
 ```
 
-`status` (HTTP), `ms` (latencia) y `bytes` permiten detectar si Cloudflare empieza
-a bloquear o a tirar challenges (403/503, latencia que se dispara, o respuestas
-chicas que no son la tabla). Se rota con `logrotate` (ver `deploy/`).
+`status` (HTTP), `ms` (latency) and `bytes` make it possible to detect when Cloudflare
+starts blocking or throwing challenges (403/503, latency spikes, or small responses that
+aren't the table). It's rotated with `logrotate` (see `deploy/`).
+
+> Telegram-facing strings are intentionally in Spanish — that's the product's UX
+> language. The code, comments and dev logs are in English.
 
 ## Setup
 
-Requisitos: Python 3.8+ (stdlib, sin pip install) y un bot de Telegram
+Requirements: Python 3.8+ (stdlib, no pip install) and a Telegram bot
 ([@BotFather](https://t.me/BotFather)).
 
 ```bash
-# 1. Configurar secretos
+# 1. Configure secrets
 cp monaco.env.example monaco.env
-$EDITOR monaco.env   # completar token + chat_id
+$EDITOR monaco.env   # fill in token + chat_id
 
-# 2. Probar local (no envía a Telegram, imprime en consola)
+# 2. Test locally (does NOT send to Telegram, prints to console)
 DRY_RUN=1 python3 scripts/monaco_rocher.py
 ```
 
-### Deploy en un VPS (systemd)
+### Deploy to a VPS (systemd)
 
 ```bash
 sudo mkdir -p /opt/monaco-rocher/{scripts,state}
 sudo cp scripts/*.py /opt/monaco-rocher/scripts/
-sudo cp monaco.env /opt/monaco-rocher/        # tu archivo real, no el .example
+sudo cp monaco.env /opt/monaco-rocher/        # your real file, not the .example
 sudo chmod 600 /opt/monaco-rocher/monaco.env
 
 sudo cp deploy/*.service deploy/*.timer /etc/systemd/system/
@@ -109,15 +111,15 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now monaco-rocher.timer monaco-rocher-bot.service
 ```
 
-Ajustá los paths (`/opt/monaco-rocher`) y el `User=` en los unit files según tu setup.
+Adjust the paths (`/opt/monaco-rocher`) and the `User=` in the unit files to match your setup.
 
 ### Logs
 
 ```bash
 journalctl -fu monaco-rocher.service        # poller
-journalctl -fu monaco-rocher-bot.service    # listener de comandos
+journalctl -fu monaco-rocher-bot.service    # command listener
 ```
 
-## Licencia
+## License
 
 MIT

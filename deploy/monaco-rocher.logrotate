@@ -1,4 +1,4 @@
-# Copiar a /etc/logrotate.d/monaco-rocher
+# Copy to /etc/logrotate.d/monaco-rocher
 /opt/monaco-rocher/state/history.jsonl {
     weekly
     rotate 8

@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """
-monaco-rocher POLLER: corre cada 60s (systemd timer).
+monaco-rocher POLLER: runs every 60s (systemd timer).
 
-- Vigila los 3 niveles de Rocher del GP de Mónaco 2026.
-- Alerta al grupo cuando la ocupación baja de 100% (o baja más → más liberadas).
-- Heartbeat cada 6h confirmando que seguimos vivos y Cloudflare no nos bloqueó.
-- Si el parseo falla, avisa (throttle 1/h) para no morir en silencio.
+- Watches the 3 Rocher packages of the Monaco GP 2026.
+- Alerts the group when occupancy drops below 100% (or drops further -> more freed).
+- Heartbeat every 6h confirming we're alive and Cloudflare didn't block us.
+- If parsing fails, it reports it (throttled 1/h) so it never dies silently.
 
-stdlib-only. Lógica compartida en rocher_lib.py.
+stdlib-only. Shared logic in rocher_lib.py.
+Telegram-facing strings are kept in Spanish (product UX language).
 """
 import json
 import sys
@@ -39,7 +40,7 @@ def main() -> int:
     bootstrap = "events" not in state
     prev = state.get("events", {})
     results = R.fetch_all()
-    R.append_history(results, src="poll")  # JSONL append-only: salud Cloudflare/fetch
+    R.append_history(results, src="poll")  # append-only JSONL: Cloudflare/fetch health
 
     new_events, alerts, parse_errors = {}, [], []
     for r in results:
@@ -57,12 +58,12 @@ def main() -> int:
     state["events"] = new_events
     state["last_run"] = R.now_utc()
 
-    # --- bootstrap: resumen inicial + set heartbeat ---
+    # --- bootstrap: initial summary + seed heartbeat ---
     if bootstrap:
         R.send_telegram(R.format_status(results, header="🏁 <b>Monitor Rocher activo</b> — te aviso apenas se libere una entrada."))
         state["last_heartbeat"] = R.now_utc()
 
-    # --- alertas de liberación ---
+    # --- release alerts ---
     for label, info, last_occ in alerts:
         prev_txt = f" (antes {last_occ}%)" if last_occ is not None else ""
         R.send_telegram(
@@ -72,7 +73,7 @@ def main() -> int:
             f'👉 <a href="{R.BUY_URL}">Comprar ahora</a>\n⏱ {R.now_utc()}'
         )
 
-    # --- heartbeat cada 6h ---
+    # --- heartbeat every 6h ---
     if not bootstrap:
         last_hb = R.parse_ts(state.get("last_heartbeat", ""))
         due = last_hb is None or (datetime.now(timezone.utc) - last_hb).total_seconds() >= HEARTBEAT_SECONDS
@@ -80,7 +81,7 @@ def main() -> int:
             R.send_telegram(R.format_status(results, header="💓 <b>Heartbeat</b> — monitor Rocher sigue vivo"))
             state["last_heartbeat"] = R.now_utc()
 
-    # --- errores de parseo (throttle 1/h) ---
+    # --- parse errors (throttled 1/h) ---
     if parse_errors and not bootstrap:
         last_err = R.parse_ts(state.get("last_error_sent", ""))
         if last_err is None or (datetime.now(timezone.utc) - last_err).total_seconds() > 3600:

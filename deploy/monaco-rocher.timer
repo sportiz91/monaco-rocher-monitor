@@ -1,5 +1,5 @@
 [Unit]
-Description=Corre el monitor Rocher cada 60s
+Description=Run the Rocher monitor every 60s
 
 [Timer]
 OnBootSec=30

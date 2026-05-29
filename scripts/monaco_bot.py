@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """
-monaco-rocher LISTENER: proceso long-running (systemd Type=simple, Restart=always).
+monaco-rocher LISTENER: long-running process (systemd Type=simple, Restart=always).
 
-Escucha comandos del bot vía long-polling de getUpdates y responde:
-  /check  -> consulta en vivo los 3 Rocher y devuelve la tabla + estado Cloudflare
-  /start, /help -> ayuda
+Listens for bot commands via getUpdates long-polling and replies:
+  /check       -> live-query the 3 Rocher packages, return the table + Cloudflare status
+  /logs [N]    -> digest of the last N runs + 24h health summary
+  /start, /help -> help
 
-Solo responde en los chats permitidos (el grupo + el admin por DM).
-stdlib-only. Lógica de fetch/format en rocher_lib.py.
+Only responds in allowed chats (the group + the admin via DM).
+stdlib-only. Fetch/format logic lives in rocher_lib.py.
+Telegram-facing strings are kept in Spanish (product UX language).
 """
 import json
 import os
@@ -21,7 +23,7 @@ import rocher_lib as R
 OFFSET_PATH = Path(__file__).resolve().parent.parent / "state" / "bot_offset.json"
 TOKEN = R.TELEGRAM_BOT_TOKEN
 
-# chats permitidos: grupo + admin (DM)
+# allowed chats: group + admin (DM)
 ALLOWED = set()
 if R.TELEGRAM_CHAT_ID:
     ALLOWED.add(str(R.TELEGRAM_CHAT_ID))
@@ -69,11 +71,11 @@ def handle(msg: dict):
     text = (msg.get("text") or "").strip()
     if not text.startswith("/"):
         return
-    # normalizar /cmd@botname -> /cmd
+    # normalize /cmd@botname -> /cmd
     cmd = text.split()[0].split("@")[0].lower()
 
     if ALLOWED and chat_id not in ALLOWED:
-        print(f"  ignorado cmd {cmd} de chat no permitido {chat_id}", file=sys.stderr)
+        print(f"  ignored cmd {cmd} from disallowed chat {chat_id}", file=sys.stderr)
         return
 
     if cmd == "/check":
@@ -81,24 +83,24 @@ def handle(msg: dict):
         results = R.fetch_all()
         R.append_history(results, src="check")
         R.send_telegram(R.format_status(results), chat_id=chat_id)
-        print(f"  /check respondido a {chat_id}")
+        print(f"  /check answered to {chat_id}")
     elif cmd == "/logs":
         parts = text.split()
         n = 10
         if len(parts) > 1 and parts[1].isdigit():
             n = max(1, min(int(parts[1]), 30))
         R.send_telegram(R.format_logs(n), chat_id=chat_id)
-        print(f"  /logs respondido a {chat_id}")
+        print(f"  /logs answered to {chat_id}")
     elif cmd in ("/start", "/help"):
         R.send_telegram(HELP, chat_id=chat_id)
-        print(f"  {cmd} respondido a {chat_id}")
+        print(f"  {cmd} answered to {chat_id}")
 
 
 def main() -> int:
     if not TOKEN:
-        print("ERROR: MONACO_TELEGRAM_BOT_TOKEN no seteado", file=sys.stderr)
+        print("ERROR: MONACO_TELEGRAM_BOT_TOKEN not set", file=sys.stderr)
         return 2
-    print(f"[{R.now_utc()}] listener arrancado. chats permitidos: {ALLOWED or 'TODOS'}")
+    print(f"[{R.now_utc()}] listener started. allowed chats: {ALLOWED or 'ALL'}")
     offset = load_offset()
     while True:
         try:
@@ -112,7 +114,7 @@ def main() -> int:
                     try:
                         handle(msg)
                     except Exception as e:
-                        print(f"  error handle: {e}", file=sys.stderr)
+                        print(f"  handle error: {e}", file=sys.stderr)
         except Exception as e:
             print(f"  getUpdates error: {e}", file=sys.stderr)
             time.sleep(5)

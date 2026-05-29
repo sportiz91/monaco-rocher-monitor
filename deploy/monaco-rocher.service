@@ -1,5 +1,5 @@
 [Unit]
-Description=Monitor Rocher - GP Monaco 2026 (alerta liberacion de entradas)
+Description=Rocher monitor - Monaco GP 2026 (alerts on ticket release)
 After=network-online.target
 Wants=network-online.target
 

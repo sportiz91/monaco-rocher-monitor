@@ -1,5 +1,5 @@
 [Unit]
-Description=Listener de comandos del bot Rocher (/check, /logs) - GP Monaco 2026
+Description=Rocher bot command listener (/check, /logs) - Monaco GP 2026
 After=network-online.target
 Wants=network-online.target
 
