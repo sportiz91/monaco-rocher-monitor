@@ -20,6 +20,23 @@ from pathlib import Path
 
 import rocher_lib as R
 
+# Optional Viagogo-monitor control: that monitor lives in research/ (gitignored) and shares
+# this bot's token, so we handle its /vgg command + kill-switch buttons HERE (one getUpdates
+# consumer per token — a second listener would 409). Imported DEFENSIVELY: if research/ isn't
+# deployed, VGG_OK stays False and this listener behaves exactly as before.
+VGG_OK = False
+try:
+    _VGG_DIR = Path(__file__).resolve().parent.parent / "research" / "viagogo-monitor"
+    if _VGG_DIR.exists():
+        sys.path.insert(0, str(_VGG_DIR))
+        import config as _VC        # adds viagogo-api to sys.path (schema)
+        import db as _vdb
+        import flags as _vflags
+        import poller as _vpoll
+        VGG_OK = True
+except Exception as _e:
+    print(f"  viagogo control unavailable: {_e}", file=sys.stderr)
+
 OFFSET_PATH = Path(__file__).resolve().parent.parent / "state" / "bot_offset.json"
 TOKEN = R.TELEGRAM_BOT_TOKEN
 
@@ -37,6 +54,8 @@ HELP = (
     "Comandos:\n"
     "• /check — consulto la web ahora y te tiro la tabla (sirve para ver si Cloudflare no nos bloqueó)\n"
     "• /logs — últimas corridas + resumen de salud 24h (/logs 20 para ver más)\n"
+    "• /vgg — estado del monitor de reventa en Viagogo (precios Rocher + salud AWS WAF)\n"
+    "• /vgg_pausar · /vgg_reanudar — kill-switch del poller de Viagogo\n"
     "• /help — esta ayuda"
 )
 
@@ -91,9 +110,48 @@ def handle(msg: dict):
             n = max(1, min(int(parts[1]), 30))
         R.send_telegram(R.format_logs(n), chat_id=chat_id)
         print(f"  /logs answered to {chat_id}")
+    elif cmd == "/vgg" and VGG_OK:
+        try:
+            with _vdb.connect(_VC.DB_PATH) as conn:
+                body = _vpoll.format_heartbeat(conn)
+        except Exception as e:
+            body = f"⚠️ no pude leer la DB de Viagogo: {e}"
+        p = _vflags.read_pause()
+        head = "⏸ <b>PAUSADO</b>" if p else "🟢 <b>Activo</b>"
+        R.send_telegram(f"{head}\n\n{body}", chat_id=chat_id)
+        print(f"  /vgg answered to {chat_id}")
+    elif cmd == "/vgg_pausar" and VGG_OK:
+        _vflags.set_pause("user")
+        R.send_telegram("⏸ Poller de Viagogo <b>pausado</b>. /vgg_reanudar para volver.", chat_id=chat_id)
+    elif cmd == "/vgg_reanudar" and VGG_OK:
+        _vflags.clear_pause()
+        R.send_telegram("▶️ Poller de Viagogo <b>reanudado</b>.", chat_id=chat_id)
     elif cmd in ("/start", "/help"):
         R.send_telegram(HELP, chat_id=chat_id)
         print(f"  {cmd} answered to {chat_id}")
+
+
+def handle_callback(cb: dict):
+    """Inline-button presses from the Viagogo kill-switch alerts (callback_data vgg_*)."""
+    data = cb.get("data", "")
+    chat_id = str(cb.get("message", {}).get("chat", {}).get("id", ""))
+    if ALLOWED and chat_id and chat_id not in ALLOWED:
+        return
+    msg = None
+    if VGG_OK and data in ("vgg_pause", "vgg_keep"):
+        _vflags.set_pause("user")
+        msg = "⏸ Viagogo pausado (no reanudo solo). /vgg_reanudar cuando quieras."
+    elif VGG_OK and data == "vgg_resume":
+        _vflags.clear_pause()
+        msg = "▶️ Viagogo reanudado."
+    elif data == "vgg_ignore":
+        msg = "👍 Sigo igual (con backoff)."
+    try:
+        api("answerCallbackQuery", {"callback_query_id": cb["id"], "text": msg or "ok"})
+    except Exception as e:
+        print(f"  answerCallbackQuery failed: {e}", file=sys.stderr)
+    if msg and chat_id:
+        R.send_telegram(msg, chat_id=chat_id)
 
 
 def main() -> int:
@@ -105,16 +163,17 @@ def main() -> int:
     while True:
         try:
             resp = api("getUpdates", {"offset": offset, "timeout": 30,
-                                      "allowed_updates": ["message"]}, timeout=40)
+                                      "allowed_updates": ["message", "callback_query"]}, timeout=40)
             for upd in resp.get("result", []):
                 offset = upd["update_id"] + 1
                 save_offset(offset)
-                msg = upd.get("message")
-                if msg:
-                    try:
-                        handle(msg)
-                    except Exception as e:
-                        print(f"  handle error: {e}", file=sys.stderr)
+                try:
+                    if upd.get("message"):
+                        handle(upd["message"])
+                    elif upd.get("callback_query"):
+                        handle_callback(upd["callback_query"])
+                except Exception as e:
+                    print(f"  handle error: {e}", file=sys.stderr)
         except Exception as e:
             print(f"  getUpdates error: {e}", file=sys.stderr)
             time.sleep(5)

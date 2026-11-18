@@ -11,3 +11,9 @@ state/
 __pycache__/
 *.pyc
 *.pyo
+
+# --- doc privado de teoría/estrategia (números de Juan, NO publicar) ---
+THEORY.md
+
+# --- recon privado (data de scraping, NO publicar) ---
+research/
